@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#FFEDF4">
+<meta property="og:title" content="공주님의 단어장">
+<meta property="og:description" content="토익 영단어 퀴즈">
+<title>공주님의 단어장</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text x='50' y='82' font-size='90' text-anchor='middle' fill='%23F4679D'>♥</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jua&display=swap">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { background: #FFEDF4; }
+  body {
+    font-family: 'Jua', -apple-system, 'Apple SD Gothic Neo', sans-serif;
+    color: #8A2E58; min-height: 100dvh;
+    -webkit-tap-highlight-color: transparent;
+  }
+  main {
+    max-width: 420px; margin: 0 auto;
+    padding: calc(20px + env(safe-area-inset-top)) 20px calc(32px + env(safe-area-inset-bottom));
+  }
+  h1 { font-weight: 400; font-size: 32px; text-align: center; margin-top: 12px; }
+  .sub { text-align: center; color: #A6456F; margin: 8px 0 24px; word-break: keep-all; }
+  button { font: inherit; color: inherit; border: 0; cursor: pointer; touch-action: manipulation; }
+  button:focus-visible { outline: 3px solid #C2306B; outline-offset: 3px; }
+
+  .stack { display: grid; gap: 16px; }
+  .jelly {
+    width: 100%; min-height: 52px; padding: 13px 18px; border-radius: 30px;
+    background: #fff; box-shadow: 0 5px 0 #FFC4DA; font-size: 18px; line-height: 1.35;
+    word-break: keep-all; overflow-wrap: anywhere;
+    transition: transform .08s, box-shadow .08s;
+  }
+  .jelly:not(:disabled):active { transform: translateY(4px); box-shadow: 0 1px 0 #FFC4DA; }
+  .jelly:disabled { cursor: default; }
+  .jelly small { font-size: 13px; color: #A6456F; margin-left: 8px; }
+  .jelly.main, .jelly.right { background: #FFB3CF; box-shadow: 0 5px 0 #F58AB2; color: #66153B; }
+  .jelly.main small { color: #66153B; }
+  .jelly.wrong { background: #EDE0E6; box-shadow: 0 5px 0 #D6C3CC; color: #75596A; }
+
+  .toggle { display: flex; background: #FFD9E8; border-radius: 30px; padding: 5px; margin-bottom: 22px; }
+  .toggle button { flex: 1; padding: 10px; border-radius: 24px; background: transparent; font-size: 15px; }
+  .toggle button[aria-pressed="true"] { background: #fff; }
+
+  .bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  .bar button { background: #fff; border-radius: 20px; padding: 8px 14px; font-size: 14px; }
+  .where { display: flex; align-items: center; gap: 10px; }
+  .count { background: #FFD9E8; border-radius: 14px; padding: 4px 11px; font-size: 14px; }
+  .hearts { color: #F4679D; font-size: 20px; letter-spacing: 3px; }
+  .hearts .lost { color: #F6C9DA; }
+
+  .card {
+    background: #FFD9E8; border-radius: 30px; box-shadow: 0 6px 0 #F9B6D0;
+    padding: 32px 16px; margin-bottom: 28px; text-align: center; overflow-wrap: anywhere;
+  }
+  .card .q { font-size: 34px; line-height: 1.3; word-break: keep-all; }
+  .card .q.long { font-size: 23px; }
+  .card .hint { font-size: 14px; color: #A6456F; margin-top: 10px; }
+  .after { margin-top: 26px; }
+
+  .score { font-size: 52px; }
+  .missed { list-style: none; margin: 0 0 26px; background: #fff; border-radius: 24px; padding: 6px 18px; }
+  .missed li { padding: 11px 0; line-height: 1.5; overflow-wrap: anywhere; }
+  .missed li + li { border-top: 2px dotted #FFC4DA; }
+  .missed b { font-weight: 400; font-size: 19px; display: block; color: #66153B; }
+
+  @media (prefers-reduced-motion: reduce) { .jelly { transition: none; } }
+</style>
+</head>
+<body>
+<main id="app" aria-live="polite"><p class="sub">단어를 가져오는 중이에요 ♡</p></main>
+<script>
+const app = document.getElementById('app');
+const LIVES = 3;
+let reverse = false;   // false: 영어 → 뜻, true: 뜻 → 영어
+let game = null;
+let timer = null;
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (key === 'onclick') node.onclick = value;
+    else if (value !== false) node.setAttribute(key, value);
+  }
+  node.append(...children);
+  return node;
+}
+
+function shuffle(list) {
+  const a = list.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function show(...nodes) {
+  clearTimeout(timer);
+  app.replaceChildren(...nodes);
+  window.scrollTo(0, 0);
+}
+
+const toWord = ([word, pos, meaning]) => ({ word, pos, meaning });
+const dayWords = day => window.WORDS[day].map(toWord);
+const allWords = () => Object.keys(window.WORDS).flatMap(dayWords);
+
+/* 뜻이 겹치는 단어(예: eligible / qualified)는 오답 보기에서 뺀다 */
+const COMMON = new Set(['등을', '등의', '있는', '하다', '시키다', '주다']);
+const terms = meaning => meaning.split(/[\s,\/()~·]+/).filter(t => t.length > 1 && !COMMON.has(t));
+function overlaps(a, b) {
+  const set = new Set(terms(a.meaning));
+  return a.word === b.word || a.meaning === b.meaning || terms(b.meaning).some(t => set.has(t));
+}
+
+function choicesFor(answer) {
+  const pool = shuffle(allWords());
+  // 같은 품사를 먼저 뽑아야 너무 쉽게 티가 나지 않는다
+  pool.sort((a, b) => (b.pos === answer.pos) - (a.pos === answer.pos));
+  const picked = [answer];
+  for (const word of pool) {
+    if (picked.length === 4) break;
+    if (!picked.some(p => overlaps(p, word))) picked.push(word);
+  }
+  return shuffle(picked);
+}
+
+function home() {
+  game = null;
+  const mode = (value, label) => el('button', {
+    'aria-pressed': String(reverse === value),
+    onclick: () => { reverse = value; home(); }
+  }, label);
+
+  const days = Object.keys(window.WORDS).sort((a, b) => a - b);
+  show(
+    el('h1', {}, '공주님의 단어장'),
+    el('p', { class: 'sub' }, '♡ 오늘은 어떤 DAY? ♡'),
+    el('div', { class: 'toggle', role: 'group', 'aria-label': '문제 방식' },
+      mode(false, '영어 보고 뜻'), mode(true, '뜻 보고 영어')),
+    el('div', { class: 'stack' },
+      ...days.map(day => el('button', {
+        class: 'jelly', onclick: () => start('DAY ' + day, dayWords(day))
+      }, 'DAY ' + day, el('small', {}, window.WORDS[day].length + '단어'))),
+      el('button', { class: 'jelly main', onclick: () => start('전체', allWords()) },
+        '전체 섞어 풀기', el('small', {}, allWords().length + '단어')))
+  );
+}
+
+function start(title, words) {
+  game = { title, words, queue: shuffle(words), index: 0, lives: LIVES, correct: 0, missed: [] };
+  question();
+}
+
+function question() {
+  const answer = game.queue[game.index];
+  const prompt = reverse ? answer.meaning : answer.word;
+  const hearts = el('span', { class: 'hearts', role: 'img', 'aria-label': '남은 하트 ' + game.lives + '개' });
+  const drawHearts = () => {
+    hearts.replaceChildren(...Array.from({ length: LIVES }, (_, i) =>
+      el('span', { class: i < game.lives ? '' : 'lost' }, '♥')));
+    hearts.setAttribute('aria-label', '남은 하트 ' + game.lives + '개');
+  };
+  drawHearts();
+
+  const after = el('div', { class: 'after' });
+  let done = false;
+
+  const buttons = choicesFor(answer).map(choice => {
+    const label = reverse ? choice.word : choice.meaning;
+    const button = el('button', { class: 'jelly' }, label);
+    button.dataset.word = choice.word;
+    button.onclick = () => {
+      if (done) return;
+      done = true;
+      const ok = choice.word === answer.word;
+      for (const b of buttons) {
+        b.disabled = true;
+        if (b.dataset.word === answer.word) {
+          b.classList.add('right');
+          b.prepend('♥ ');
+        }
+      }
+      if (ok) {
+        game.correct++;
+        timer = setTimeout(next, 750);
+        return;
+      }
+      button.classList.add('wrong');
+      button.prepend('✕ ');
+      game.missed.push(answer);
+      game.lives--;
+      drawHearts();
+      const last = game.index === game.queue.length - 1;
+      if (game.lives === 0 && !last) {
+        after.append(
+          el('p', { class: 'sub' }, '하트를 다 썼어요. 정답을 확인하고 채워 볼까요?'),
+          el('div', { class: 'stack' },
+            el('button', { class: 'jelly main', onclick: () => { game.lives = LIVES; next(); } }, '하트 채우고 이어서 풀기'),
+            el('button', { class: 'jelly', onclick: result }, '여기까지 결과 보기')));
+      } else {
+        after.append(el('button', { class: 'jelly main', onclick: next }, last ? '결과 보기' : '다음 단어'));
+      }
+      after.scrollIntoView({ block: 'nearest' });
+    };
+    return button;
+  });
+
+  show(
+    el('div', { class: 'bar' },
+      el('button', { onclick: home }, '처음으로'),
+      el('span', { class: 'where' }, el('span', {}, game.title),
+        el('span', { class: 'count' }, (game.index + 1) + ' / ' + game.queue.length)),
+      hearts),
+    el('div', { class: 'card' },
+      el('div', { class: prompt.length > 14 ? 'q long' : 'q' }, prompt),
+      el('div', { class: 'hint' }, (answer.pos ? '(' + answer.pos + ') ' : '') + (reverse ? '영어 단어를 골라줘' : '뜻을 골라줘'))),
+    el('div', { class: 'stack' }, ...buttons),
+    after
+  );
+}
+
+function next() {
+  game.index++;
+  if (game.index >= game.queue.length) result();
+  else question();
+}
+
+function result() {
+  const { title, words, correct, missed } = game;
+  const solved = correct + missed.length;
+  show(
+    el('h1', {}, title + ' 결과'),
+    el('div', { class: 'card after' },
+      el('div', { class: 'score' }, correct + ' / ' + solved),
+      el('div', { class: 'hint' }, missed.length ? '틀린 단어를 한 번 더 보고 가요 ♡' : '하나도 안 틀렸어요! 완벽한 공주님 ♡')),
+    missed.length
+      ? el('ul', { class: 'missed' }, ...missed.map(w => el('li', {}, el('b', {}, w.word), w.meaning)))
+      : '',
+    el('div', { class: 'stack' },
+      missed.length ? el('button', { class: 'jelly main', onclick: () => start(title, missed) }, '틀린 단어만 다시') : '',
+      el('button', { class: 'jelly', onclick: () => start(title, words) }, '다시 풀기'),
+      el('button', { class: 'jelly', onclick: home }, 'DAY 고르기'))
+  );
+}
+
+document.addEventListener('keydown', event => {
+  const choice = app.querySelectorAll('.stack .jelly')[Number(event.key) - 1];
+  if (game && choice && app.querySelector('.hint')) choice.click();
+});
+
+// 단어를 고친 뒤 예전 파일이 남아 있지 않도록 매번 새로 불러온다
+const data = document.createElement('script');
+data.src = 'words.js?t=' + Date.now();
+data.onload = home;
+data.onerror = () => show(el('p', { class: 'sub' }, '단어를 불러오지 못했어요. 새로고침해 주세요.'));
+document.body.append(data);
+</script>
+</body>
+</html>
