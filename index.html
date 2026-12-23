@@ -48,7 +48,10 @@
 
   .bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
   .bar button { background: #fff; border-radius: 20px; padding: 8px 14px; font-size: 14px; }
-  .where { display: flex; align-items: center; gap: 10px; }
+  .where { display: flex; align-items: center; gap: 8px; font-size: 14px; text-align: center; }
+  .count { white-space: nowrap; }
+  .card .q.sentence { font-size: 21px; line-height: 1.55; word-break: normal; }
+  h2 { font-weight: 400; font-size: 17px; color: #A6456F; margin: 26px 0 12px; text-align: center; }
   .count { background: #FFD9E8; border-radius: 14px; padding: 4px 11px; font-size: 14px; }
   .hearts { color: #F4679D; font-size: 20px; letter-spacing: 3px; }
   .hearts .lost { color: #F6C9DA; }
@@ -113,9 +116,10 @@ function show(...nodes) {
   window.scrollTo(0, 0);
 }
 
-const toWord = ([word, pos, meaning]) => ({ word, pos, meaning });
-const dayWords = day => window.WORDS[day].map(toWord);
-const allWords = () => Object.keys(window.WORDS).flatMap(dayWords);
+const toWord = ([word, pos, meaning, level = '핵심']) => ({ word, pos, meaning, level });
+const dayWords = (day, level) => window.WORDS[day].map(toWord).filter(w => !level || w.level === level);
+const allWords = () => Object.keys(window.WORDS).flatMap(day => dayWords(day));
+const LEVELS = [['핵심', '핵심 단어'], ['기초', '기초 단어'], ['800', '800점 단어'], ['900', '900점 단어']];
 
 /* 뜻이 겹치는 단어(예: eligible / qualified)는 오답 보기에서 뺀다 */
 const COMMON = new Set(['등을', '등의', '있는', '하다', '시키다', '주다']);
@@ -155,25 +159,146 @@ function isRight(input, meaning) {
   return [input, ...input.split(/[,\/]/)].some(part => set.has(squash(part)));
 }
 
-function home() {
-  game = null;
+function modeToggle(redraw) {
   const tab = (value, label) => el('button', {
     'aria-pressed': String(mode === value),
-    onclick: () => { mode = value; home(); }
+    onclick: () => { mode = value; redraw(); }
   }, label);
+  return el('div', { class: 'toggle', role: 'group', 'aria-label': '문제 방식' },
+    tab('meaning', '영어 보고 뜻'), tab('word', '뜻 보고 영어'), tab('type', '뜻 직접 쓰기'));
+}
 
+const countLabel = n => el('small', {}, n + '단어');
+
+function home() {
+  game = null;
   const days = Object.keys(window.WORDS).sort((a, b) => a - b);
   show(
     el('h1', {}, '공주님의 단어장'),
     el('p', { class: 'sub' }, '♡ 오늘은 어떤 DAY? ♡'),
-    el('div', { class: 'toggle', role: 'group', 'aria-label': '문제 방식' },
-      tab('meaning', '영어 보고 뜻'), tab('word', '뜻 보고 영어'), tab('type', '뜻 직접 쓰기')),
     el('div', { class: 'stack' },
-      ...days.map(day => el('button', {
-        class: 'jelly', onclick: () => start('DAY ' + day, dayWords(day))
-      }, 'DAY ' + day, el('small', {}, window.WORDS[day].length + '단어'))),
+      ...days.map(day => el('button', { class: 'jelly', onclick: () => dayMenu(day) },
+        'DAY ' + day, countLabel(window.WORDS[day].length)))),
+    el('h2', {}, '전부 섞어서 도전'),
+    modeToggle(home),
+    el('div', { class: 'stack' },
       el('button', { class: 'jelly main', onclick: () => start('전체', allWords()) },
-        '전체 섞어 풀기', el('small', {}, allWords().length + '단어')))
+        '전체 섞어 풀기', countLabel(allWords().length)))
+  );
+}
+
+function dayMenu(day) {
+  game = null;
+  const title = 'DAY ' + day;
+  const levelButtons = LEVELS.map(([level, label]) => {
+    const words = dayWords(day, level);
+    return words.length
+      ? el('button', { class: 'jelly', onclick: () => start(title + ' ' + label.replace(' 단어', ''), words) }, label, countLabel(words.length))
+      : '';
+  });
+  show(
+    el('div', { class: 'bar' }, el('button', { onclick: home }, '처음으로')),
+    el('h1', {}, title),
+    el('p', { class: 'sub' }, '♡ 어떤 단어로 연습할까? ♡'),
+    modeToggle(() => dayMenu(day)),
+    el('div', { class: 'stack' },
+      ...levelButtons,
+      el('button', { class: 'jelly', onclick: () => start(title + ' 전체', dayWords(day)) },
+        'DAY 전체 섞기', countLabel(window.WORDS[day].length))),
+    window.CHECKUPS?.[day] ? el('h2', {}, '토익 문제') : '',
+    window.CHECKUPS?.[day]
+      ? el('div', { class: 'stack' },
+          el('button', { class: 'jelly main', onclick: () => checkup(day) }, 'Daily Checkup', el('small', {}, '13문제')))
+      : ''
+  );
+}
+
+/* Daily Checkup: 뜻 연결 5문제 + 빈칸 8문제 */
+const MARKS = ['ⓐ', 'ⓑ', 'ⓒ', 'ⓓ', 'ⓔ', 'ⓕ'];
+
+function checkup(day) {
+  // 뜻 연결: 핵심 단어 6개를 뽑아 5개를 문제로 내고, 뜻 6개를 함께 보기로 쓴다
+  const picked = [];
+  for (const word of shuffle(dayWords(day, '핵심'))) {
+    if (picked.length === 6) break;
+    if (!picked.some(p => overlaps(p, word))) picked.push(word);
+  }
+  const meanings = shuffle(picked).map(w => w.meaning);
+  const matching = picked.slice(0, 5).map(w => ({
+    prompt: w.word, choices: meanings, answer: w.meaning
+  }));
+  const blanks = window.CHECKUPS[day].flatMap(group =>
+    shuffle(group.items).map(([prompt, answer, korean]) => ({ prompt, choices: group.bank, answer, korean })));
+  game = { day, queue: [...matching, ...blanks], index: 0, correct: 0, missed: [] };
+  checkupQuestion();
+}
+
+// 문장 첫머리 빈칸에 들어가는 단어는 대문자로 시작
+const fill = (sentence, word) =>
+  sentence.replace('___', sentence.startsWith('___') ? word[0].toUpperCase() + word.slice(1) : word);
+
+function checkupQuestion() {
+  const question = game.queue[game.index];
+  const blank = 'korean' in question;
+  const last = game.index === game.queue.length - 1;
+  const sentence = el('div', { class: blank ? 'q sentence' : 'q' }, question.prompt.replace('___', '______'));
+  const after = el('div', { class: 'after stack' });
+  let done = false;
+  const next = () => { game.index++; last ? checkupResult() : checkupQuestion(); };
+
+  const buttons = question.choices.map((choice, i) => {
+    const button = el('button', { class: 'jelly' }, MARKS[i] + ' ' + choice);
+    button.onclick = () => {
+      if (done) return;
+      done = true;
+      const ok = choice === question.answer;
+      buttons.forEach((b, j) => {
+        b.disabled = true;
+        if (question.choices[j] === question.answer) { b.classList.add('right'); b.prepend('♥ '); }
+      });
+      if (ok) game.correct++;
+      else { button.classList.add('wrong'); button.prepend('✕ '); game.missed.push(question); }
+      if (blank) {
+        sentence.textContent = fill(question.prompt, question.answer);
+        after.append(el('p', { class: 'meaning' }, question.korean));
+      } else if (ok) {
+        timer = setTimeout(next, 750);
+        return;
+      }
+      after.append(el('button', { class: 'jelly main', onclick: next }, last ? '결과 보기' : '다음 문제'));
+      after.scrollIntoView({ block: 'nearest' });
+    };
+    return button;
+  });
+
+  show(
+    el('div', { class: 'bar' },
+      el('button', { onclick: home }, '처음으로'),
+      el('span', { class: 'where' }, el('span', {}, 'DAY ' + game.day + ' Checkup'),
+        el('span', { class: 'count' }, (game.index + 1) + ' / ' + game.queue.length))),
+    el('div', { class: 'card' }, sentence,
+      el('div', { class: 'hint' }, blank ? '빈칸에 알맞은 단어를 골라줘' : '단어에 맞는 뜻을 연결해줘')),
+    el('div', { class: 'stack' }, ...buttons),
+    after
+  );
+}
+
+function checkupResult() {
+  const { day, correct, queue, missed } = game;
+  show(
+    el('h1', {}, 'DAY ' + day + ' Checkup'),
+    el('div', { class: 'card after' },
+      el('div', { class: 'score' }, correct + ' / ' + queue.length),
+      el('div', { class: 'hint' }, missed.length ? '틀린 문제를 다시 보고 가요 ♡' : '만점이에요, 공주님 ♡')),
+    missed.length
+      ? el('ul', { class: 'missed' }, ...missed.map(q => el('li', {},
+          el('b', {}, 'korean' in q ? fill(q.prompt, q.answer) : q.prompt),
+          q.korean ?? q.answer)))
+      : '',
+    el('div', { class: 'stack' },
+      el('button', { class: 'jelly main', onclick: () => checkup(day) }, '다시 풀기'),
+      el('button', { class: 'jelly', onclick: () => dayMenu(day) }, 'DAY ' + day + ' 메뉴'),
+      el('button', { class: 'jelly', onclick: home }, 'DAY 고르기'))
   );
 }
 
@@ -346,11 +471,16 @@ document.addEventListener('keydown', event => {
 });
 
 // 단어를 고친 뒤 예전 파일이 남아 있지 않도록 매번 새로 불러온다
-const data = document.createElement('script');
-data.src = 'words.js?t=' + Date.now();
-data.onload = home;
-data.onerror = () => show(el('p', { class: 'sub' }, '단어를 불러오지 못했어요. 새로고침해 주세요.'));
-document.body.append(data);
+const load = file => new Promise((resolve, reject) => {
+  const script = document.createElement('script');
+  script.src = file + '?t=' + Date.now();
+  script.onload = resolve;
+  script.onerror = reject;
+  document.body.append(script);
+});
+Promise.all([load('words.js'), load('questions.js')])
+  .then(home)
+  .catch(() => show(el('p', { class: 'sub' }, '단어를 불러오지 못했어요. 새로고침해 주세요.')));
 </script>
 </body>
 </html>
