@@ -43,7 +43,7 @@
   .jelly.wrong { background: #EDE0E6; box-shadow: 0 5px 0 #D6C3CC; color: #75596A; }
 
   .toggle { display: flex; background: #FFD9E8; border-radius: 30px; padding: 5px; margin-bottom: 22px; }
-  .toggle button { flex: 1; padding: 10px; border-radius: 24px; background: transparent; font-size: 15px; }
+  .toggle button { flex: 1; padding: 10px 2px; border-radius: 24px; background: transparent; font-size: 14px; word-break: keep-all; }
   .toggle button[aria-pressed="true"] { background: #fff; }
 
   .bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
@@ -61,6 +61,14 @@
   .card .q.long { font-size: 23px; }
   .card .hint { font-size: 14px; color: #A6456F; margin-top: 10px; }
   .after { margin-top: 26px; }
+  .field {
+    width: 100%; font: inherit; font-size: 18px; color: #66153B; text-align: center;
+    background: #fff; border: 2px solid #FFC4DA; border-radius: 30px; padding: 15px 20px;
+  }
+  .field:focus { outline: 3px solid #C2306B; outline-offset: 2px; }
+  .field::placeholder { color: #B5839B; }
+  .verdict { text-align: center; font-size: 22px; }
+  .meaning { text-align: center; font-size: 18px; line-height: 1.5; color: #66153B; word-break: keep-all; overflow-wrap: anywhere; }
 
   .score { font-size: 52px; }
   .missed { list-style: none; margin: 0 0 26px; background: #fff; border-radius: 24px; padding: 6px 18px; }
@@ -76,7 +84,7 @@
 <script>
 const app = document.getElementById('app');
 const LIVES = 3;
-let reverse = false;   // false: 영어 → 뜻, true: 뜻 → 영어
+let mode = 'meaning';   // meaning: 영어 → 뜻 고르기, word: 뜻 → 영어 고르기, type: 뜻 직접 쓰기
 let game = null;
 let timer = null;
 
@@ -129,11 +137,29 @@ function choicesFor(answer) {
   return shuffle(picked);
 }
 
+/* 단답형 채점: 뜻이 여러 개면 하나만 써도 정답. 띄어쓰기, ~, 괄호 설명은 안 따진다 */
+const squash = text => text.replace(/[\s~.,·'"!?()\-]/g, '');
+function accepted(meaning) {
+  const set = new Set();
+  // 괄호 안의 쉼표에서는 끊지 않는다
+  for (const part of meaning.split(/[,\/](?![^()]*\))/)) {
+    const bare = part.replace(/\([^)]*\)/g, ' ');
+    for (const text of [part, bare, bare.replace(/~\S*/g, '')]) {
+      if (squash(text)) set.add(squash(text));
+    }
+  }
+  return set;
+}
+function isRight(input, meaning) {
+  const set = accepted(meaning);
+  return [input, ...input.split(/[,\/]/)].some(part => set.has(squash(part)));
+}
+
 function home() {
   game = null;
-  const mode = (value, label) => el('button', {
-    'aria-pressed': String(reverse === value),
-    onclick: () => { reverse = value; home(); }
+  const tab = (value, label) => el('button', {
+    'aria-pressed': String(mode === value),
+    onclick: () => { mode = value; home(); }
   }, label);
 
   const days = Object.keys(window.WORDS).sort((a, b) => a - b);
@@ -141,7 +167,7 @@ function home() {
     el('h1', {}, '공주님의 단어장'),
     el('p', { class: 'sub' }, '♡ 오늘은 어떤 DAY? ♡'),
     el('div', { class: 'toggle', role: 'group', 'aria-label': '문제 방식' },
-      mode(false, '영어 보고 뜻'), mode(true, '뜻 보고 영어')),
+      tab('meaning', '영어 보고 뜻'), tab('word', '뜻 보고 영어'), tab('type', '뜻 직접 쓰기')),
     el('div', { class: 'stack' },
       ...days.map(day => el('button', {
         class: 'jelly', onclick: () => start('DAY ' + day, dayWords(day))
@@ -158,8 +184,9 @@ function start(title, words) {
 
 function question() {
   const answer = game.queue[game.index];
+  const reverse = mode === 'word';
   const prompt = reverse ? answer.meaning : answer.word;
-  const hearts = el('span', { class: 'hearts', role: 'img', 'aria-label': '남은 하트 ' + game.lives + '개' });
+  const hearts = el('span', { class: 'hearts', role: 'img' });
   const drawHearts = () => {
     hearts.replaceChildren(...Array.from({ length: LIVES }, (_, i) =>
       el('span', { class: i < game.lives ? '' : 'lost' }, '♥')));
@@ -167,48 +194,111 @@ function question() {
   };
   drawHearts();
 
-  const after = el('div', { class: 'after' });
+  const after = el('div', { class: 'after stack' });
+  const last = game.index === game.queue.length - 1;
   let done = false;
 
-  const buttons = choicesFor(answer).map(choice => {
-    const label = reverse ? choice.word : choice.meaning;
-    const button = el('button', { class: 'jelly' }, label);
-    button.dataset.word = choice.word;
-    button.onclick = () => {
-      if (done) return;
-      done = true;
-      const ok = choice.word === answer.word;
-      for (const b of buttons) {
-        b.disabled = true;
-        if (b.dataset.word === answer.word) {
-          b.classList.add('right');
-          b.prepend('♥ ');
+  const nextButton = () => el('button', { class: 'jelly main', onclick: next }, last ? '결과 보기' : '다음 단어');
+
+  // 틀렸을 때: 하트를 하나 잃고, 다음으로 가는 버튼을 보여준다
+  const miss = () => {
+    game.missed.push(answer);
+    game.lives--;
+    drawHearts();
+    if (game.lives === 0 && !last) {
+      after.append(
+        el('p', { class: 'sub' }, '하트를 다 썼어요. 정답을 확인하고 채워 볼까요?'),
+        el('button', { class: 'jelly main', onclick: () => { game.lives = LIVES; next(); } }, '하트 채우고 이어서 풀기'),
+        el('button', { class: 'jelly', onclick: result }, '여기까지 결과 보기'));
+    } else {
+      after.append(nextButton());
+    }
+  };
+
+  function choiceList() {
+    const buttons = choicesFor(answer).map(choice => {
+      const button = el('button', { class: 'jelly' }, reverse ? choice.word : choice.meaning);
+      button.dataset.word = choice.word;
+      button.onclick = () => {
+        if (done) return;
+        done = true;
+        for (const b of buttons) {
+          b.disabled = true;
+          if (b.dataset.word === answer.word) {
+            b.classList.add('right');
+            b.prepend('♥ ');
+          }
         }
-      }
+        if (choice.word === answer.word) {
+          game.correct++;
+          timer = setTimeout(next, 750);
+          return;
+        }
+        button.classList.add('wrong');
+        button.prepend('✕ ');
+        miss();
+        after.scrollIntoView({ block: 'nearest' });
+      };
+      return button;
+    });
+    return el('div', { class: 'stack' }, ...buttons);
+  }
+
+  function typingForm() {
+    const input = el('input', {
+      class: 'field', type: 'text', 'aria-label': '뜻 입력', placeholder: '뜻을 한글로 써줘',
+      autocomplete: 'off', enterkeyhint: 'done'
+    });
+    const submit = el('button', { class: 'jelly main', type: 'submit' }, '확인');
+    const skip = el('button', { class: 'jelly', type: 'button' }, '모르겠어');
+    const form = el('form', { class: 'stack' }, input, submit, skip);
+
+    const grade = ok => {
+      done = true;
+      input.readOnly = true;
+      submit.remove();
+      skip.remove();
+      const verdict = el('p', { class: 'verdict' }, ok ? '♥ 정답!' : '✕ 아쉬워');
+      const meaning = el('p', { class: 'meaning' }, answer.meaning);
+      after.append(verdict, meaning);
       if (ok) {
         game.correct++;
-        timer = setTimeout(next, 750);
-        return;
-      }
-      button.classList.add('wrong');
-      button.prepend('✕ ');
-      game.missed.push(answer);
-      game.lives--;
-      drawHearts();
-      const last = game.index === game.queue.length - 1;
-      if (game.lives === 0 && !last) {
-        after.append(
-          el('p', { class: 'sub' }, '하트를 다 썼어요. 정답을 확인하고 채워 볼까요?'),
-          el('div', { class: 'stack' },
-            el('button', { class: 'jelly main', onclick: () => { game.lives = LIVES; next(); } }, '하트 채우고 이어서 풀기'),
-            el('button', { class: 'jelly', onclick: result }, '여기까지 결과 보기')));
+        after.append(nextButton());
       } else {
-        after.append(el('button', { class: 'jelly main', onclick: next }, last ? '결과 보기' : '다음 단어'));
+        miss();
+        // 같은 뜻을 다르게 쓴 경우는 직접 정답으로 바꿀 수 있다
+        if (input.value.trim()) {
+          after.append(el('button', { class: 'jelly', onclick: () => {
+            game.missed.pop();
+            game.lives++;
+            game.correct++;
+            drawHearts();
+            verdict.textContent = '♥ 정답!';
+            after.replaceChildren(verdict, meaning, nextButton());
+          } }, '내 답도 맞아'));
+        }
       }
+      input.blur();
+      setTimeout(() => after.querySelector('.main')?.focus({ preventScroll: true }), 50);
       after.scrollIntoView({ block: 'nearest' });
     };
-    return button;
-  });
+
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (done) return;
+      if (!input.value.trim()) {
+        input.placeholder = '뜻을 적거나 "모르겠어"를 눌러줘';
+        input.focus();
+        return;
+      }
+      grade(isRight(input.value, answer.meaning));
+    };
+    skip.onclick = () => { if (!done) { input.value = ''; input.placeholder = ''; grade(false); } };
+    return form;
+  }
+
+  const body = mode === 'type' ? typingForm() : choiceList();
+  const guide = { meaning: '뜻을 골라줘', word: '영어 단어를 골라줘', type: '뜻을 직접 써줘' }[mode];
 
   show(
     el('div', { class: 'bar' },
@@ -218,10 +308,11 @@ function question() {
       hearts),
     el('div', { class: 'card' },
       el('div', { class: prompt.length > 14 ? 'q long' : 'q' }, prompt),
-      el('div', { class: 'hint' }, (answer.pos ? '(' + answer.pos + ') ' : '') + (reverse ? '영어 단어를 골라줘' : '뜻을 골라줘'))),
-    el('div', { class: 'stack' }, ...buttons),
+      el('div', { class: 'hint' }, (answer.pos ? '(' + answer.pos + ') ' : '') + guide)),
+    body,
     after
   );
+  app.querySelector('.field')?.focus();
 }
 
 function next() {
@@ -249,6 +340,7 @@ function result() {
 }
 
 document.addEventListener('keydown', event => {
+  if (event.target.tagName === 'INPUT') return;
   const choice = app.querySelectorAll('.stack .jelly')[Number(event.key) - 1];
   if (game && choice && app.querySelector('.hint')) choice.click();
 });
