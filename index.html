@@ -254,10 +254,32 @@ function checkup(day) {
   const matching = picked.slice(0, 5).map(w => ({
     prompt: w.word, choices: meanings, answer: w.meaning
   }));
-  const blanks = window.CHECKUPS[day].flatMap(group =>
-    shuffle(group.items).map(([prompt, answer, korean]) => ({ prompt, choices: group.bank, answer, korean })));
+  const blanks = pickBlanks(day);
   game = { day, queue: [...matching, ...blanks], index: 0, correct: 0, missed: [] };
   matchScreen(matching);
+}
+
+/* 빈칸: 문장을 매번 새로 뽑는다. 보기 5개 + 문장 4개가 한 묶음, 두 묶음 */
+function pickBlanks(day) {
+  const { items, clash } = window.CHECKUPS[day];
+  const core = new Map(dayWords(day, '핵심').map(w => [w.word, w]));
+  // 뜻이 겹치거나 같은 문장에 둘 다 들어갈 수 있는 단어는 함께 내지 않는다
+  const mixesUp = (a, b) => overlaps(core.get(a), core.get(b)) || clash.some(g => g.includes(a) && g.includes(b));
+  const used = [];
+  const free = word => !used.some(other => mixesUp(word, other));
+  const picked = [];
+  for (const item of shuffle(items)) {
+    if (picked.length === 8) break;
+    const answer = item[1];
+    if (core.has(answer) && free(answer)) { used.push(answer); picked.push(item); }
+  }
+  return [picked.slice(0, 4), picked.slice(4)].flatMap(group => {
+    // 남는 보기 하나
+    const extra = shuffle([...core.keys()]).find(free);
+    used.push(extra);
+    const bank = shuffle([...group.map(item => item[1]), extra]);
+    return group.map(([prompt, answer, korean]) => ({ prompt, choices: bank, answer, korean }));
+  });
 }
 
 /* 뜻 연결: 책처럼 선을 긋는다. 끌어서 잇거나, 한쪽을 누르고 반대쪽을 누른다 */
