@@ -79,6 +79,33 @@
   .missed li + li { border-top: 2px dotted #FFC4DA; }
   .missed b { font-weight: 400; font-size: 19px; display: block; color: #66153B; }
 
+  .match {
+    position: relative; display: grid; grid-template-columns: minmax(108px, max-content) minmax(0, 1fr); column-gap: clamp(34px, 11vw, 56px);
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  }
+  .match .col { display: flex; flex-direction: column; justify-content: space-around; gap: 12px; }
+  .peg {
+    position: relative; width: 100%; min-height: 52px; padding: 9px 11px; border-radius: 18px;
+    background: #fff; box-shadow: 0 4px 0 #FFC4DA; font-size: 16px; line-height: 1.35;
+    word-break: keep-all; overflow-wrap: anywhere; touch-action: none;
+  }
+  .peg::after {
+    content: ''; position: absolute; top: calc(50% - 7px); width: 14px; height: 14px; z-index: 1;
+    border-radius: 50%; background: #fff; border: 3px solid #F4679D;
+  }
+  .peg[data-side="word"]::after { right: -7px; }
+  .peg[data-side="meaning"]::after { left: -7px; }
+  .peg.linked::after { background: #F4679D; }
+  .peg[aria-pressed="true"], .peg.right { background: #FFB3CF; box-shadow: 0 4px 0 #F58AB2; color: #66153B; }
+  .peg.wrong { background: #EDE0E6; box-shadow: 0 4px 0 #D6C3CC; color: #75596A; }
+  .peg:disabled { cursor: default; color: #66153B; }
+  .match svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+  .match line { stroke: #F4679D; stroke-width: 3.5; stroke-linecap: round; }
+  .match line.temp { opacity: .55; }
+  .match line.bad { stroke: #A98D9B; }
+  .match line.fix { stroke-dasharray: 2 8; }
+  .jelly.check:disabled { opacity: .55; }
+
   @media (prefers-reduced-motion: reduce) { .jelly { transition: none; } }
 </style>
 </head>
@@ -230,7 +257,149 @@ function checkup(day) {
   const blanks = window.CHECKUPS[day].flatMap(group =>
     shuffle(group.items).map(([prompt, answer, korean]) => ({ prompt, choices: group.bank, answer, korean })));
   game = { day, queue: [...matching, ...blanks], index: 0, correct: 0, missed: [] };
-  checkupQuestion();
+  matchScreen(matching);
+}
+
+/* 뜻 연결: 책처럼 선을 긋는다. 끌어서 잇거나, 한쪽을 누르고 반대쪽을 누른다 */
+function matchScreen(items) {
+  const meanings = items[0].choices;
+  const links = new Map();   // 단어 번호 → 뜻 번호
+  let picked = null;         // 눌러서 고른 칸
+  let drag = null;           // 끌고 있는 선
+  let graded = false;
+
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('aria-hidden', 'true');
+  const words = items.map((item, i) => peg('word', i, item.prompt));
+  const defs = meanings.map((meaning, i) => peg('meaning', i, MARKS[i] + ' ' + meaning));
+  const board = el('div', { class: 'match' }, el('div', { class: 'col' }, ...words), el('div', { class: 'col' }, ...defs));
+  board.append(svg);
+  const check = el('button', { class: 'jelly main check', onclick: grade });
+  const after = el('div', { class: 'after stack' }, check);
+
+  function peg(side, i, label) {
+    const button = el('button', { class: 'peg', type: 'button', 'data-side': side, 'data-i': i, 'aria-pressed': 'false' }, label);
+    const me = { side, i };
+    // 키보드로 누른 경우(detail 0)만 여기서 처리하고, 손가락과 마우스는 아래 pointer 이벤트가 맡는다
+    button.onclick = event => { if (!graded && event.detail === 0) tap(me); };
+    button.onpointerdown = event => {
+      if (graded || !event.isPrimary || event.button !== 0) return;
+      drag = { from: me, startX: event.clientX, startY: event.clientY, moved: false };
+      button.setPointerCapture(event.pointerId);
+    };
+    button.onpointermove = event => {
+      if (!drag) return;
+      if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 8) return;
+      const base = board.getBoundingClientRect();
+      drag.moved = true;
+      drag.to = [event.clientX - base.left, event.clientY - base.top];
+      draw();
+    };
+    button.onpointerup = event => {
+      if (!drag) return;
+      const { from, moved } = drag;
+      drag = null;
+      if (!moved) return tap(from);
+      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('.peg');
+      if (target && board.contains(target) && target.dataset.side !== from.side) {
+        connect(from, { side: target.dataset.side, i: Number(target.dataset.i) });
+        picked = null;
+      }
+      update();
+    };
+    button.onpointercancel = () => { drag = null; draw(); };
+    return button;
+  }
+
+  // 한 칸에는 선이 하나만 붙는다
+  function connect(a, b) {
+    const word = a.side === 'word' ? a.i : b.i;
+    const meaning = a.side === 'word' ? b.i : a.i;
+    for (const [key, value] of links) if (value === meaning) links.delete(key);
+    links.set(word, meaning);
+  }
+
+  function tap(spot) {
+    if (picked && picked.side !== spot.side) {
+      connect(picked, spot);
+      picked = null;
+    } else {
+      picked = picked && picked.i === spot.i ? null : spot;
+    }
+    update();
+  }
+
+  // 선이 시작하는 점: 단어 칸의 오른쪽, 뜻 칸의 왼쪽
+  function dot(side, i) {
+    const box = (side === 'word' ? words : defs)[i].getBoundingClientRect();
+    const base = board.getBoundingClientRect();
+    return [(side === 'word' ? box.right : box.left) - base.left, box.top + box.height / 2 - base.top];
+  }
+
+  function line([x1, y1], [x2, y2], kind) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    for (const [key, value] of Object.entries({ x1, y1, x2, y2, class: kind })) node.setAttribute(key, value);
+    return node;
+  }
+
+  function draw() {
+    const lines = [];
+    for (const [word, meaning] of links) {
+      const wrong = graded && meanings[meaning] !== items[word].answer;
+      lines.push(line(dot('word', word), dot('meaning', meaning), wrong ? 'bad' : 'ok'));
+      // 틀린 곳은 정답을 점선으로 보여준다
+      if (wrong) lines.push(line(dot('word', word), dot('meaning', meanings.indexOf(items[word].answer)), 'fix'));
+    }
+    if (drag?.moved) lines.push(line(dot(drag.from.side, drag.from.i), drag.to, 'temp'));
+    svg.replaceChildren(...lines);
+  }
+
+  function update() {
+    const used = new Set(links.values());
+    words.forEach((button, i) => button.classList.toggle('linked', links.has(i)));
+    defs.forEach((button, i) => button.classList.toggle('linked', used.has(i)));
+    for (const button of [...words, ...defs]) {
+      button.setAttribute('aria-pressed', String(picked?.side === button.dataset.side && picked.i === Number(button.dataset.i)));
+    }
+    check.disabled = links.size < items.length;
+    check.textContent = check.disabled ? '선을 이어줘 ' + links.size + ' / ' + items.length : '채점하기';
+    draw();
+  }
+
+  function grade() {
+    if (links.size < items.length) return;
+    graded = true;
+    picked = null;
+    let right = 0;
+    items.forEach((item, i) => {
+      const ok = meanings[links.get(i)] === item.answer;
+      words[i].classList.add(ok ? 'right' : 'wrong');
+      words[i].prepend(ok ? '♥ ' : '✕ ');
+      if (ok) { right++; game.correct++; } else game.missed.push(item);
+    });
+    for (const button of [...words, ...defs]) {
+      button.disabled = true;
+      button.setAttribute('aria-pressed', 'false');
+    }
+    draw();
+    after.replaceChildren(
+      el('p', { class: 'verdict' }, right === items.length ? '♥ 모두 정답!' : items.length + '개 중 ' + right + '개 정답'),
+      right === items.length ? '' : el('p', { class: 'meaning' }, '점선이 정답이야'),
+      el('button', { class: 'jelly main', onclick: () => { game.index = items.length; checkupQuestion(); } }, '빈칸 문제 풀기'));
+    after.scrollIntoView({ block: 'nearest' });
+  }
+
+  show(
+    el('div', { class: 'bar' },
+      el('button', { onclick: home }, '처음으로'),
+      el('span', { class: 'where' }, el('span', {}, 'DAY ' + game.day + ' Checkup'),
+        el('span', { class: 'count' }, '1~' + items.length + ' / ' + game.queue.length))),
+    el('p', { class: 'sub' }, '단어에 맞는 뜻을 선으로 이어줘'),
+    board,
+    after
+  );
+  new ResizeObserver(draw).observe(board);
+  update();
 }
 
 // 문장 첫머리 빈칸에 들어가는 단어는 대문자로 시작
@@ -239,9 +408,8 @@ const fill = (sentence, word) =>
 
 function checkupQuestion() {
   const question = game.queue[game.index];
-  const blank = 'korean' in question;
   const last = game.index === game.queue.length - 1;
-  const sentence = el('div', { class: blank ? 'q sentence' : 'q' }, question.prompt.replace('___', '______'));
+  const sentence = el('div', { class: 'q sentence' }, question.prompt.replace('___', '______'));
   const after = el('div', { class: 'after stack' });
   let done = false;
   const next = () => { game.index++; last ? checkupResult() : checkupQuestion(); };
@@ -251,21 +419,16 @@ function checkupQuestion() {
     button.onclick = () => {
       if (done) return;
       done = true;
-      const ok = choice === question.answer;
       buttons.forEach((b, j) => {
         b.disabled = true;
         if (question.choices[j] === question.answer) { b.classList.add('right'); b.prepend('♥ '); }
       });
-      if (ok) game.correct++;
+      if (choice === question.answer) game.correct++;
       else { button.classList.add('wrong'); button.prepend('✕ '); game.missed.push(question); }
-      if (blank) {
-        sentence.textContent = fill(question.prompt, question.answer);
-        after.append(el('p', { class: 'meaning' }, question.korean));
-      } else if (ok) {
-        timer = setTimeout(next, 750);
-        return;
-      }
-      after.append(el('button', { class: 'jelly main', onclick: next }, last ? '결과 보기' : '다음 문제'));
+      sentence.textContent = fill(question.prompt, question.answer);
+      after.append(
+        el('p', { class: 'meaning' }, question.korean),
+        el('button', { class: 'jelly main', onclick: next }, last ? '결과 보기' : '다음 문제'));
       after.scrollIntoView({ block: 'nearest' });
     };
     return button;
@@ -277,7 +440,7 @@ function checkupQuestion() {
       el('span', { class: 'where' }, el('span', {}, 'DAY ' + game.day + ' Checkup'),
         el('span', { class: 'count' }, (game.index + 1) + ' / ' + game.queue.length))),
     el('div', { class: 'card' }, sentence,
-      el('div', { class: 'hint' }, blank ? '빈칸에 알맞은 단어를 골라줘' : '단어에 맞는 뜻을 연결해줘')),
+      el('div', { class: 'hint' }, '빈칸에 알맞은 단어를 골라줘')),
     el('div', { class: 'stack' }, ...buttons),
     after
   );
